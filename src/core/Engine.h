@@ -43,6 +43,8 @@ public:
 
     // exchange(0)。UIスレッドから読む。
     float takeInputPeak() noexcept;
+    // 近接優先の開条件を満たせる入力レベル。UIスレッドから読む（無音時-100dBFS）。
+    float getNearInputDb() const noexcept;
 
     int getShifterLatencySamples() const noexcept { return shifter.getLatencySamples(); }
 
@@ -114,6 +116,12 @@ private:
     // 1=チェーン全体を通す、0=完全バイパス。20msでクロスフェードする（D-010）。
     double chainGain = 1.0;
 
+    int nearHop = 1, nearCount = 0;
+    double nearSum = 0.0, nearPrevious = 0.0;
+    std::array<float, 4> nearWindows {};
+    std::array<float, 40> nearHistory {};
+    size_t nearWindowPos = 0, nearHistoryPos = 0;
+    std::atomic<float> nearPower { 0.0f };
     std::atomic<float> inputPeak { 0.0f };
     std::atomic<std::uint32_t> errorFlags { 0 };
 };

@@ -95,6 +95,7 @@ public:
     // 層1パラメータ・プリセット・ON/OFF（音声スレッドとはatomicのみでやり取りする、D-001）。
     AtomicParams& engineParams() noexcept { return engine.params(); }
 
+    float getNearInputDb() const noexcept { return engine.getNearInputDb(); }
     float takeInputPeak() noexcept { return engine.takeInputPeak(); }
 
     // リングバッファの統計（充填量・アンダーラン/オーバーラン・速度補正）。StatsLog用（T-007）。

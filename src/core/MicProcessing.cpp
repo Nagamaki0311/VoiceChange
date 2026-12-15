@@ -461,6 +461,7 @@ void NoiseReducer::clearPipeline() noexcept
 
 void NoiseReducer::reset() noexcept
 {
+    firstBlock = true;
     clearPipeline();
     state = State::Resting;
     gain = 0.0;
@@ -557,6 +558,19 @@ bool NoiseReducer::process (float* buf, int n) noexcept
     jassert (n <= maxBlockSamples);
 
     // ----- 状態遷移（ブロックの先頭で、稼働要求に応じて確定させる） -----
+    if (n <= 0)
+        return true;
+
+    // 起動時と異常復旧時は直前の原音からフェードする必要がない。近接優先なら
+    // 未処理の原音を通さず、遅延線が埋まるまで無音にする。以降の切替は通常通り。
+    if (firstBlock && runTarget && nearGate.enabled())
+    {
+        clearPipeline();
+        gain = 1.0;
+        state = State::Active;
+    }
+    firstBlock = false;
+
     switch (state)
     {
         case State::Resting:
@@ -624,7 +638,7 @@ bool NoiseReducer::process (float* buf, int n) noexcept
         mixed *= gate.process (delayedDry, vadScratch[(size_t) i], closedGainSmoothed.getNextValue(), dryValid);
         mixed *= impact.process (tap, gate.open, tapValid);
         mixed *= nearGate.process (buf[i]);
-        wetScratch[(size_t) i] = mixed;
+        wetScratch[(size_t) i] = dryValid ? mixed : 0.0f;
     }
 
     // ----- 出力（状態の切り替わりはサンプル単位。ブロック長に依存しない） -----

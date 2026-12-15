@@ -75,6 +75,13 @@ void Engine::prepare (const EngineConfig& config)
 
     chainGain = atomicParams.enabled.load (std::memory_order_relaxed) ? 1.0 : 0.0;
 
+    nearHop = std::max (1, (int) std::lround (0.005 * sampleRate));
+    nearCount = 0;
+    nearSum = nearPrevious = 0.0;
+    nearWindows.fill (0.0f);
+    nearHistory.fill (0.0f);
+    nearWindowPos = nearHistoryPos = 0;
+    nearPower.store (0.0f, std::memory_order_relaxed);
     inputPeak.store (0.0f, std::memory_order_relaxed);
     errorFlags.store (0, std::memory_order_relaxed);
 }
@@ -84,13 +91,35 @@ void Engine::updateInputPeak (const float* buf, int n) noexcept
     float localPeak = 0.0f;
 
     for (int i = 0; i < n; ++i)
+    {
         localPeak = std::max (localPeak, std::abs (buf[i]));
+        nearSum += (double) buf[i] * buf[i];
+        if (++nearCount == nearHop)
+        {
+            // NearGateと同じ5ms刻みの10ms窓。4窓すべてが超えられる値を表示し、
+            // UIの更新間隔より短い発声を見逃さないよう直近200msの最大を保持する。
+            const double power = (nearPrevious + nearSum) / (2 * nearHop);
+            nearWindows[nearWindowPos] = std::isfinite (power) ? (float) std::min (power, 1.0) : 0.0f;
+            nearWindowPos = (nearWindowPos + 1) % nearWindows.size();
+            nearHistory[nearHistoryPos] = *std::min_element (nearWindows.begin(), nearWindows.end());
+            nearHistoryPos = (nearHistoryPos + 1) % nearHistory.size();
+            nearPower.store (*std::max_element (nearHistory.begin(), nearHistory.end()), std::memory_order_relaxed);
+            nearPrevious = nearSum;
+            nearSum = 0.0;
+            nearCount = 0;
+        }
+    }
 
     float prev = inputPeak.load (std::memory_order_relaxed);
 
     while (localPeak > prev && ! inputPeak.compare_exchange_weak (prev, localPeak, std::memory_order_relaxed))
     {
     }
+}
+
+float Engine::getNearInputDb() const noexcept
+{
+    return 10.0f * std::log10 (std::max (1.0e-10f, nearPower.load (std::memory_order_relaxed)));
 }
 
 float Engine::takeInputPeak() noexcept

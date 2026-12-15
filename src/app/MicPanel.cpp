@@ -19,7 +19,7 @@ using L = AppLookAndFeel;
 const char* const kNrSwitchTip = "エフェクト全体をOFFにしても、ノイズ除去はかかったままです。ONにすると声の遅れが約30 ms増えます";
 const char* const kEqSwitchTip = "エフェクト全体をOFFにしても、EQはかかったままです";
 const char* const kBackgroundTip = "空調やファンなど続く雑音を抑える強さ。50 %を超えると、話していない間の音も下げます。ダブルクリックで初期値（65 %）に戻します";
-const char* const kNearTip = "ノイズ除去中、設定値（dBFS）より小さい声や物音を抑えます。右に動かすほど大きな声が必要です。自分の小声が途切れたら左へ。ダブルクリックでOFF";
+const char* const kNearTip = "ノイズ除去をONにし、上の入力表示（dBFS）を見ながら、周囲の声より高く、自分の小声より低く設定します。入力は直近0.2秒の最大値です。ダブルクリックでOFF";
 const char* const kImpactTip = "キーボードやクリックなど短い音を抑える強さ。0 %では働きません。話し声と重なった音は残ります。ダブルクリックで初期値（15 %）に戻します";
 const char* const kTypeTip = "フィルターの種類。ローカットは低い音を削り（ハイパス）、ハイカットは高い音を削ります（ローパス）";
 const char* const kHzTip = "20〜20000 Hz。クリックして入力（1.2k のようにkも使えます）。ホイールと↑↓で1/12オクターブずつ";
@@ -508,7 +508,7 @@ MicPanel::MicPanel (AudioIO& audioIOIn, juce::PropertiesFile& settingsIn)
     setTitle (utf8 ("マイク処理"));
 
     // ----- ノイズ除去 -----
-    nrSwitch.setTexts (utf8 ("ノイズ除去"), utf8 ("背景の雑音を抑えています"), utf8 ("雑音を抑えていません"));
+    nrSwitch.setTexts (utf8 ("ノイズ除去"), utf8 ("入力待ち"), utf8 ("雑音を抑えていません"));
     nrSwitch.setTitle (utf8 ("ノイズ除去のON/OFF"));
     nrSwitch.setTooltip (utf8 (kNrSwitchTip));
     nrSwitch.setDescription (utf8 (kNrSwitchTip));
@@ -707,6 +707,7 @@ MicPanel::MicPanel (AudioIO& audioIOIn, juce::PropertiesFile& settingsIn)
 
 MicPanel::~MicPanel()
 {
+    stopTimer();
     tooltipWindow.setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
 }
@@ -901,12 +902,30 @@ void MicPanel::refreshPresetAppearance()
     eqSwitch.setDescription (eqSwitch.getDisplayedSubText() + utf8 ("。") + utf8 (kEqSwitchTip));
 }
 
+// 近接優先の判定用レベルを表示する。保持値なので、ゲートの瞬間的な開閉状態は示さない。
+void MicPanel::timerCallback()
+{
+    if (! nrSwitch.getToggleState())
+        return;
+
+    auto status = utf8 ("入力待ち");
+    if (audioIO.isOpen() && ! audioIO.isReconnecting())
+    {
+        status = utf8 ("入力 ") + juce::String (juce::roundToInt (audioIO.getNearInputDb())) + utf8 (" dB / 近接 ");
+        status += nearSlider.getTextFromValue (nearSlider.getValue());
+    }
+
+    if (status != nrSwitch.getDisplayedSubText())
+        nrSwitch.setTexts (utf8 ("ノイズ除去"), status, utf8 ("雑音を抑えていません"));
+}
+
 void MicPanel::refreshNrAppearance()
 {
     const auto& p = audioIO.engineParams();
     const bool nrOn = p.nrEnabled.load (std::memory_order_relaxed);
 
     nrSwitch.setToggleState (nrOn, juce::dontSendNotification);
+    timerCallback();
 
     // スライダーの塗りと値の色は、全体バイパスではなくノイズ除去のON/OFFで決める（10.3節）。
     for (auto* slider : { &backgroundSlider, &impactSlider, &nearSlider })
@@ -1006,8 +1025,14 @@ void MicPanel::updateShowingState()
 {
     const bool showing = isShowing();
 
+    if (! wasShowing && showing)
+    {
+        timerCallback();
+        startTimerHz (10);
+    }
     if (wasShowing && ! showing)
     {
+        stopTimer();
         // 非表示にしたとき: 編集中の入力を確定し、「元に戻す」は使えなくする。
         for (auto& b : bands)
         {

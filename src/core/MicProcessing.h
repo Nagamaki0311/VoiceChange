@@ -235,6 +235,7 @@ private:
     double gain = 0.0; // 0=原音, 1=処理後。反転してもここから続けて動く。
 
     bool runTarget = false;
+    bool firstBlock = true;
 
     double sampleRate = 48000.0;
     int maxBlockSamples = 0;
@@ -274,6 +275,7 @@ private:
         void prepare (double fs) noexcept;
         void reset() noexcept;
         void setThreshold (float db) noexcept;
+        bool enabled() const noexcept { return threshold > 0.0; }
         float process (float input) noexcept;
 
     private:

@@ -117,7 +117,7 @@ private:
 };
 
 // ===== SECTION: MicPanel（ウィンドウの内容） =====
-class MicPanel final : public juce::Component
+class MicPanel final : public juce::Component, private juce::Timer
 {
 public:
     MicPanel (AudioIO& audioIOIn, juce::PropertiesFile& settingsIn);
@@ -154,6 +154,7 @@ private:
     void pressPreset (EqPresetId id);
     void undoPreset();
 
+    void timerCallback() override;
     void refreshNrAppearance();
     void refreshEqAppearance();
     void refreshBandAppearance (int index);
