@@ -8,7 +8,16 @@ Windows向けリアルタイムボイスチェンジャー（単一の.exe）。
 物理マイク → (Sonar等の前段処理) → VoiceChange → VB-CABLE (CABLE Input) → Discord / OBS
 ```
 
-**完成版（2026-10-02）**: 機能はすべて実装済みで、Linux上のテスト（全9件）とCIで確認している。Windows実機でしか確認できない項目は下記「未検証事項」にまとめた。実機の報告を待って、改善項目（docs/tasks.mdのバックログ）を扱う。
+## 0.1.1 の近接優先
+
+隣室の話し声が自分の声より小さくマイクに届く場合に使います。従来の処理では、人の声と判定した音や周囲より大きい音が通ります。「近接優先」は音量と持続時間を追加で判定します。初期値はOFFで、以前の設定はそのまま使えます。
+
+1. マイクを口元に近づけ、普段の姿勢で話します。入力側で音量を自動調整している場合、無言時に周囲の音が大きくなることがあります。
+2. 「マイク処理」で「ノイズ除去」をONにし、「近接優先」をまず −35 dB にします。背景ノイズ65%、インパクト15%から試せます。
+3. 自分が黙っている時に隣室の声が通れば、−32、−29 のように右へ少しずつ動かします。小声や話し始めが欠けたら左に戻します。ダブルクリックでOFFに戻ります。
+4. 通話先へ送る音を録音し、語頭、短い返事、語尾、無言時を聴き比べてください。開いている間は近接優先による音量変更はありません。閉じると40 dB下げます。既存の約30 msの遅延を利用します。
+
+判定基準はマイク入力の短時間の実効値（dBFS）です。距離や話者を識別する機能はありません。本人の声と重なる音、同程度に大きな別の声や長いくしゃみは通ることがあります。しきい値によっては本人の小さな発話も抑えます。
 
 詳細な仕様はdocs/spec.md、UIはdocs/design.md、実装計画はdocs/plan.md、設計判断の経緯はdocs/decisions.mdを参照する。開発フロー（Manager/Planner/Developer/Reviewer等の役割分担）はAGENTS.mdを参照する。
 
@@ -59,6 +68,7 @@ Windows向けリアルタイムボイスチェンジャー（単一の.exe）。
 | キー | 内容 | 範囲・初期値 |
 |---|---|---|
 | `nrEnabled` / `eqEnabled` | ノイズ除去 / EQのON/OFF | 0か1。初期値0 |
+| `nearThresholdDb` | 近接優先のしきい値 | −60でOFF（初期値）、−59〜−15 dBFS、1 dB刻み |
 | `nrBackground` / `nrImpact` | 背景ノイズ / インパクトの強さ | 0〜1（UIの0〜100%）。初期値0.65 / 0.15 |
 | `eqOutputGainDb` | EQの出力ゲイン | -12〜+12（dB）。初期値+2.0（キーがない既存の設定もこの値になる） |
 | `eqBand{1..5}On` | バンドの有効 | 0か1 |
@@ -177,7 +187,7 @@ CIとLinux上のテスト（トレイ非対応・実デバイスなし）では�
 ### 2. 本アプリの処理を通す（`--process-wav`）
 
 ```
-VoiceChangeTests --process-wav <in.wav> <out.wav> [--bg 0.65] [--impact 0.15] [--nr on|off]
+VoiceChangeTests --process-wav <in.wav> <out.wav> [--bg 0.65] [--impact 0.15] [--near-db -35] [--nr on|off]
                  [--eq on|off|a2|a3|sonar] [--eq-gain <dB>] [--deess on|off] [--deess-hz <2000〜9000>] [--deess-db <0〜12>]
                  [--settings <VoiceChange.settings>]
                  [--segments <区間ファイル>] [--trace <csv>] [--float]
@@ -191,6 +201,7 @@ VoiceChangeTests --process-wav <in.wav> <out.wav> [--bg 0.65] [--impact 0.15] [-
                  [--talkbox-carrier sequence --talkbox-seq <音列>] [--talkbox-bpm <60〜200>] [--talkbox-step <拍>] [--talkbox-advance free|syllable] [--talkbox-glide <ms>]
 ```
 
+- `--near-db` は近接優先のしきい値（−60〜−15、−60でOFF）。ノイズ除去ONで有効です。
 - WAVを読み、WAVのサンプルレートでEngine（プリセット ノーマル、ゲイン0）に通して書き出す。設定は、既定（ノイズ除去ON、背景0.65・インパクト0.15、EQ OFF）→ `--settings`（アプリの設定ファイル。Linuxでは`$HOME/VoiceChange/VoiceChange.settings`、Windowsでは`%APPDATA%\VoiceChange\VoiceChange.settings`）→ 各オプション、の順に上書きされる。`--bg`・`--impact`は0〜1（アプリの0〜100%）、`--nr`は`on`・`off`、`--eq`は下記の値だけを受け付け、それ以外は終了コード2のエラー。入力と出力に同じファイルは指定できない。
 - `--eq`: `on`は設定ファイル（なければ初期値）のバンドでON、`a2`（自然なクリアさ）・`a3`（輪郭はっきり。どちらも本アプリのプリセット。出力ゲイン+2.0dB込み）・`sonar`（現在のSonarのEQの5バンド近似。出力ゲインなし）はバンドと出力ゲインを置き換えてON。`--eq-gain`（-12〜12）は出力ゲインだけを上書きする（ゲインを振って声量を測るため）。
 - `--deess on|off`（既定はOFF。設定ファイルの`deEssEnabled`も読む）・`--deess-hz`（2000〜9000、既定3400）・`--deess-db`（最大減衰0〜12、既定6）: EQの直後のディエッサー（T-019）。`--deess-hz`・`--deess-db`だけではONにならない。範囲外・数値でない値は終了コード2。例: `--nr on --eq a3 --deess on --deess-hz 3400 --deess-db 6`（ノイズ除去＋A3の声にディエッサー）。

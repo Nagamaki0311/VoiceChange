@@ -38,7 +38,7 @@ struct DenoiseState;
 // 48kHzではP = 480（フレーム収集）なので D = 1440（30ms）。混合する原音もDサンプル遅らせる。
 //
 // 出力レートの1サンプルごとの処理（process()の1サンプル分。ブロック長に依存しない）:
-//   RNNoise出力（Dサンプル遅れ）と原音（同じDだけ遅らせる）を混合 → VadGate → ImpactSuppressor
+//   RNNoise出力（Dサンプル遅れ）と原音（同じDだけ遅らせる）を混合 → VadGate → ImpactSuppressor → NearGate
 // VADはRNNoiseの戻り値で、そのフレームの出力と同じ呼び出しで得られる。出力FIFOと同じ長さのVAD用FIFOに
 // 「フレームのVADを、そのフレームが出力FIFOへ足したサンプル数だけ」並べて、出力と同じ位置で読む
 // （実測: 立ち上がりでは出力より約1フレーム早く上がり、立ち下がりでは出力と同じ位置で下がる）。
@@ -54,7 +54,8 @@ public:
     void prepare (double sampleRate, int maxBlockSamples);
 
     // 音声スレッドのみ。稼働要求・背景ノイズ（0〜1）・インパクト（0〜1）。各ブロックの先頭で呼ぶ。
-    void setTarget (bool run, float background, float impactAmount) noexcept;
+    void setTarget (bool run, float background, float impactAmount,
+                    float nearThresholdDb = kNearThresholdDefaultDb) noexcept;
 
     // 音声スレッドのみ。その場で処理する（n <= prepare()時のmaxBlockSamples）。Restingなら何もしない（bufに触れない）。
     // 入力に非有限値があればfalseを返す（bufは触れず、パイプラインも進めない）。呼び出し側がreset()する。
@@ -267,6 +268,22 @@ private:
     juce::LagrangeInterpolator downInterp;
     juce::SmoothedValue<float> dSmoothed; // 原音の混合比d（50ms）
     juce::SmoothedValue<float> closedGainSmoothed; // ゲートが閉じたときのゲイン（1 = ゲートなし。50ms）
+    // 遅延前の原音で判定し、約30ms遅れの混合音に掛ける。VADが高い別人の声も入力レベルで制限する。
+    struct NearGate
+    {
+        void prepare (double fs) noexcept;
+        void reset() noexcept;
+        void setThreshold (float db) noexcept;
+        float process (float input) noexcept;
+
+    private:
+        static constexpr float closed = 0.01f; // -40dB
+        int hop = 1, count = 0, consecutive = 0, hold = 0;
+        double sum = 0.0, previous = 0.0, threshold = 0.0;
+        float gain = 1.0f, attack = 1.0f, release = 1.0f;
+    };
+
+    NearGate nearGate;
     VadGate gate;
     ImpactSuppressor impact;
 

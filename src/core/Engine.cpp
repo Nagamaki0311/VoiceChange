@@ -332,7 +332,8 @@ void Engine::processChunk (float* buf, int n) noexcept
     const float rawNrImpact = atomicParams.nrImpact.load (std::memory_order_relaxed);
     noiseReducer.setTarget (atomicParams.nrEnabled.load (std::memory_order_relaxed),
                             std::isfinite (rawNrBackground) ? rawNrBackground : kNrBackgroundDefault,
-                            std::isfinite (rawNrImpact) ? rawNrImpact : 0.0f);
+                            std::isfinite (rawNrImpact) ? rawNrImpact : 0.0f,
+                            atomicParams.nearThresholdDb.load (std::memory_order_relaxed));
 
     if (! noiseReducer.process (buf, n))
     {

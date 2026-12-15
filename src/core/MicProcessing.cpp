@@ -89,6 +89,64 @@ void NoiseReducer::RnnoiseDeleter::operator() (DenoiseState* st) const noexcept
     rnnoise_destroy (st);
 }
 
+// ===== SECTION: NearGate =====
+
+void NoiseReducer::NearGate::prepare (double fs) noexcept
+{
+    hop = std::max (1, (int) std::lround (0.005 * fs));
+    attack = (float) ((1.0 - closed) / (0.004 * fs));
+    release = (float) ((1.0 - closed) / (0.080 * fs));
+    threshold = 0.0;
+    reset();
+}
+
+void NoiseReducer::NearGate::reset() noexcept
+{
+    count = consecutive = hold = 0;
+    sum = previous = 0.0;
+    gain = threshold > 0.0 ? closed : 1.0f;
+}
+
+void NoiseReducer::NearGate::setThreshold (float db) noexcept
+{
+    const float level = std::isfinite (db) && db > kNearThresholdDefaultDb
+                            ? dbToGain (std::min (db, kNearThresholdMaxDb)) : 0.0f;
+    // 平方和と比較するため、10ms窓のサンプル数を掛けておく。
+    threshold = (double) level * level * (2 * hop);
+    if (threshold <= 0.0)
+    {
+        count = consecutive = hold = 0;
+        sum = previous = 0.0;
+    }
+}
+
+float NoiseReducer::NearGate::process (float input) noexcept
+{
+    if (threshold > 0.0)
+    {
+        sum += (double) input * input;
+        if (++count == hop)
+        {
+            // 10ms RMSを5msごとに評価。4回連続で超えたら開く。単発のクリックが
+            // 窓をまたいでも開かず、持続音なら最大25msの判定と4msの立上りを既存遅延に収める。
+            const double energy = previous + sum;
+            previous = sum;
+            sum = 0.0;
+            count = 0;
+            consecutive = energy >= threshold ? std::min (4, consecutive + 1) : 0;
+            // 継続域（-4dB）ではホールドを延ばすが、弱い別人の声で開き続けないよう上限を設ける。
+            if (consecutive == 4) // 発話後の単発クリックでは延長しない
+                hold = 72; // 5msごとに2減らすと180ms、継続域では最大360ms
+            else if (hold > 0)
+                hold = std::max (0, hold - (energy >= threshold * 0.398107 ? 1 : 2));
+        }
+    }
+
+    gain = threshold <= 0.0 || hold > 0 ? std::min (1.0f, gain + attack)
+                                         : std::max (closed, gain - release);
+    return gain;
+}
+
 // ===== SECTION: VadGate =====
 
 void NoiseReducer::VadGate::prepare (double fs)
@@ -345,6 +403,7 @@ void NoiseReducer::prepare (double newSampleRate, int newMaxBlockSamples)
     closedGainSmoothed.reset (sampleRate, kMixRampSeconds);
     closedGainSmoothed.setCurrentAndTargetValue (1.0f);
     lookaheadSamples = std::min ((int) std::lround (kImpactLookaheadSeconds * sampleRate), delaySamples - 1);
+    nearGate.prepare (sampleRate);
     gate.prepare (sampleRate);
     impact.prepare (sampleRate);
 
@@ -352,7 +411,7 @@ void NoiseReducer::prepare (double newSampleRate, int newMaxBlockSamples)
     reset();
 }
 
-void NoiseReducer::setTarget (bool run, float background, float impactAmount) noexcept
+void NoiseReducer::setTarget (bool run, float background, float impactAmount, float nearThresholdDb) noexcept
 {
     runTarget = run && rnnoise != nullptr;
 
@@ -374,6 +433,7 @@ void NoiseReducer::setTarget (bool run, float background, float impactAmount) no
         closedGainSmoothed.setTargetValue (closedGain);
     }
 
+    nearGate.setThreshold (nearThresholdDb);
     impact.setTarget (impactAmount, resting);
 }
 
@@ -391,6 +451,7 @@ void NoiseReducer::clearPipeline() noexcept
     std::fill (dryLine.begin(), dryLine.end(), 0.0f);
     dryPos = 0;
     pipelineSamples = 0;
+    nearGate.reset();
     gate.reset();
     impact.reset();
     upInterp.reset();
@@ -562,6 +623,7 @@ bool NoiseReducer::process (float* buf, int n) noexcept
 
         mixed *= gate.process (delayedDry, vadScratch[(size_t) i], closedGainSmoothed.getNextValue(), dryValid);
         mixed *= impact.process (tap, gate.open, tapValid);
+        mixed *= nearGate.process (buf[i]);
         wetScratch[(size_t) i] = mixed;
     }
 

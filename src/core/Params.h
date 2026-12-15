@@ -104,6 +104,8 @@ constexpr int kMaxLayer1PitchSemitones = 24;
 // マイク処理（ノイズ除去）の背景ノイズの初期値。AtomicParamsの初期値と、Engineが非有限値を読んだときの代替値。
 constexpr float kNrBackgroundDefault = 0.65f;
 constexpr float kNrImpactDefault = 0.15f;
+constexpr float kNearThresholdDefaultDb = -60.0f; // 最小値は近接優先OFF
+constexpr float kNearThresholdMaxDb = -15.0f;
 
 // ===== SECTION: EQ（T-012） =====
 // マイク処理のEQ（5バンド）。docs/spec.md「マイク処理: EQ」、docs/decisions.md D-024、docs/plan.md 8.2節参照。
@@ -301,6 +303,7 @@ struct AtomicParams
     std::atomic<bool> nrEnabled { false };
     std::atomic<float> nrBackground { kNrBackgroundDefault }; // 背景ノイズ 0〜1（0〜100%）
     std::atomic<float> nrImpact { kNrImpactDefault };         // インパクトノイズ 0〜1
+    std::atomic<float> nearThresholdDb { kNearThresholdDefaultDb };
 
     // マイク処理（EQ）。同じく全体ON/OFFの対象外（D-020）。docs/spec.md「マイク処理: EQ」。
     std::atomic<bool> eqEnabled { false };
@@ -368,6 +371,7 @@ struct SavedSettings
     bool nrEnabled = false;
     float nrBackground = kNrBackgroundDefault;
     float nrImpact = kNrImpactDefault;
+    float nearThresholdDb = kNearThresholdDefaultDb;
     bool eqEnabled = false;
     std::array<EqBandSettings, kEqBands> eqBands = kEqDefaults;
     float eqOutputGainDb = kEqOutputGainDefaultDb;
@@ -432,6 +436,9 @@ inline SavedSettings sanitize (SavedSettings s) noexcept
 
     s.nrBackground = juce::jlimit (0.0f, 1.0f, s.nrBackground);
     s.nrImpact = juce::jlimit (0.0f, 1.0f, s.nrImpact);
+    s.nearThresholdDb = std::isfinite (s.nearThresholdDb)
+                            ? std::round (juce::jlimit (kNearThresholdDefaultDb, kNearThresholdMaxDb, s.nearThresholdDb))
+                            : kNearThresholdDefaultDb;
 
     for (size_t i = 0; i < s.eqBands.size(); ++i)
     {
@@ -451,7 +458,7 @@ inline SavedSettings sanitize (SavedSettings s) noexcept
 }
 
 // 設定ファイル（PropertiesFile。PropertySetはjuce_coreにあるため、テストからも直接使える）との読み書き。
-// キー: nrEnabled / nrBackground / nrImpact / eqEnabled / eqOutputGainDb / eqBand{1..5}{On,Type,Hz,GainDb,Q}（plan.md 8.3 T-013・T-016）/
+// キー: nrEnabled / nrBackground / nrImpact / nearThresholdDb / eqEnabled / eqOutputGainDb / eqBand{1..5}{On,Type,Hz,GainDb,Q}（plan.md 8.3 T-013・T-016）/
 // deEssEnabled / deEssHz / deEssMaxDb（T-019。キーなし = OFF・既定値）。
 inline juce::String eqBandKey (int band, const char* item)
 {
@@ -489,6 +496,7 @@ inline SavedSettings loadSettings (const juce::PropertySet& props)
     s.nrEnabled = props.getBoolValue ("nrEnabled", s.nrEnabled);
     s.nrBackground = readClampedFloat (props, "nrBackground", s.nrBackground, 0.0f, 1.0f);
     s.nrImpact = readClampedFloat (props, "nrImpact", s.nrImpact, 0.0f, 1.0f);
+    s.nearThresholdDb = readClampedFloat (props, "nearThresholdDb", s.nearThresholdDb, kNearThresholdDefaultDb, kNearThresholdMaxDb);
     s.eqEnabled = props.getBoolValue ("eqEnabled", s.eqEnabled);
     s.eqOutputGainDb = readClampedFloat (props, "eqOutputGainDb", s.eqOutputGainDb, -kEqMaxOutputGainDb, kEqMaxOutputGainDb);
     s.deEssEnabled = props.getBoolValue ("deEssEnabled", s.deEssEnabled);
@@ -520,6 +528,7 @@ inline void storeMicSettings (juce::PropertySet& props, const SavedSettings& s)
     props.setValue ("nrEnabled", s.nrEnabled);
     props.setValue ("nrBackground", (double) s.nrBackground);
     props.setValue ("nrImpact", (double) s.nrImpact);
+    props.setValue ("nearThresholdDb", (double) s.nearThresholdDb);
     props.setValue ("eqEnabled", s.eqEnabled);
     props.setValue ("eqOutputGainDb", (double) s.eqOutputGainDb);
     props.setValue ("deEssEnabled", s.deEssEnabled);

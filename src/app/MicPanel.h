@@ -172,8 +172,8 @@ private:
     juce::TooltipWindow tooltipWindow { this, 500 };
 
     ToggleSwitch nrSwitch, eqSwitch, deEssSwitch;
-    juce::Label backgroundLabel, impactLabel;
-    juce::Slider backgroundSlider, impactSlider;
+    juce::Label backgroundLabel, impactLabel, nearLabel;
+    juce::Slider backgroundSlider, impactSlider, nearSlider;
     juce::Label presetLabel, outputGainLabel, deEssHzLabel, deEssMaxDbLabel;
     std::array<juce::TextButton, 3> presetButtons; // 添字はEqPresetIdの値（0 = EQなし、1 = A2、2 = A3）。カスタムは選べない
     juce::TextButton undoButton;

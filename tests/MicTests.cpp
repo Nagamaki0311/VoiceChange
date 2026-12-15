@@ -1260,6 +1260,83 @@ private:
 
 static NoiseReducerTests noiseReducerTests;
 
+class NearGateTests final : public juce::UnitTest
+{
+public:
+    NearGateTests() : juce::UnitTest ("NearGate", "Near") {}
+
+    void runTest() override
+    {
+        for (const int fs : { 44100, 48000 })
+        {
+            beginTest ("Near gate: weak vowel, strong onset, weak vowel without a gap, disable at " + juce::String (fs));
+            const auto ms = [fs] (int t) { return fs * t / 1000; };
+            std::vector<float> signal ((size_t) ms (2400));
+            vc::test::addEnvelopedVowel (signal, ms (200), 210.0, fs, 0.015f, 10.0, 590.0);
+            vc::test::addEnvelopedVowel (signal, ms (800), 130.0, fs, 0.3f, 10.0, 390.0);
+            vc::test::addEnvelopedVowel (signal, ms (1200), 210.0, fs, 0.015f, 10.0, 1190.0);
+
+            constexpr int block = 257;
+            const auto reference = runNoiseReducer (fs, signal, 0.65f, block, 0.15f);
+            vc::NoiseReducer nr;
+            nr.prepare (fs, block);
+            for (int pos = 0; pos < (int) signal.size(); pos += block)
+            {
+                nr.setTarget (true, 0.65f, 0.15f, pos < ms (2000) ? -35.0f : -60.0f);
+                expect (nr.process (signal.data() + pos, std::min (block, (int) signal.size() - pos)));
+            }
+            expectEquals (nr.getUnderflowCount(), 0);
+            const auto change = [&] (int start, int length)
+            {
+                const int from = ms (start) + nr.getDelaySamples();
+                const int count = ms (length);
+                expect (energyOf (reference.data() + from, count) > 1.0e-10, "reference silent");
+                const double db = energyChangeDb (reference, signal, from, count, 0);
+                logMessage (juce::String (start) + " ms, change vs gate off " + juce::String (db, 3) + " dB");
+                return db;
+            };
+            expect (change (400, 250) <= -35.0, "weak vowel opened gate");
+            expect (std::abs (change (800, 50)) <= 1.0, "onset lost");
+            expect (std::abs (change (900, 250)) <= 0.1, "strong vowel changed");
+            expect (change (1700, 200) <= -35.0, "weak vowel kept gate open");
+            expect (std::abs (change (2200, 100)) <= 0.1, "disabling gate did not restore level");
+        }
+
+        beginTest ("Near gate: an isolated click must not open the gate");
+        // 背景・インパクトをゼロにし、RNNoise自体がクリックを抑える効果を除く。
+        vc::NoiseReducer nr;
+        nr.prepare (kFs, kFrame);
+        std::vector<float> click (kFrame * 40);
+        click[20 * kFrame] = 0.8f;
+        for (int pos = 0; pos < (int) click.size(); pos += kFrame)
+        {
+            nr.setTarget (true, 0.0f, 0.0f, -35.0f);
+            expect (nr.process (click.data() + pos, kFrame));
+        }
+        expect (vc::test::peakAbs (click.data(), (int) click.size()) <= 0.015, "isolated click leaked");
+
+        beginTest ("Near gate: clicks every 100 ms must not renew the hold after speech");
+        nr.reset();
+        std::vector<float> input (kFrame * 160);
+        vc::test::addEnvelopedVowel (input, 10 * kFrame, 130.0, kFs, 0.3f, 10.0, 390.0);
+        vc::test::addEnvelopedVowel (input, 50 * kFrame, 210.0, kFs, 0.015f, 10.0, 1090.0);
+        for (int frame = 55; frame < 160; frame += 10)
+            input[(size_t) (frame * kFrame)] += 0.8f;
+        auto output = input;
+        for (int pos = 0; pos < (int) output.size(); pos += kFrame)
+        {
+            nr.setTarget (true, 0.0f, 0.0f, -35.0f);
+            expect (nr.process (output.data() + pos, kFrame));
+        }
+        expect (std::abs (energyChangeDb (input, output, 20 * kFrame, 25 * kFrame)) <= 0.1, "gate never opened");
+        const double tailDb = energyChangeDb (input, output, 110 * kFrame, 40 * kFrame);
+        logMessage ("Repeated clicks and weak vowel after speech: " + juce::String (tailDb, 3) + " dB");
+        expect (tailDb <= -35.0, "repeated clicks kept gate open");
+    }
+};
+
+static NearGateTests nearGateTests;
+
 // ===== SECTION: ゲート・インパクト抑制（T-011） =====
 // N1・N2・N3b・N4b・N5a・N5b（客観指標。閾値は暫定で、外れたら緩めずに実測値を報告する）、N7・N9bのゲート・インパクト版、N12。
 // 時間の基準: 入力の時刻tの音は、出力の時刻t + D（D = kNativeD）に現れる。
