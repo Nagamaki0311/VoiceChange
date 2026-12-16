@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(VoiceChange VERSION 0.1.0 LANGUAGES C CXX)
+project(VoiceChange VERSION 0.1.3 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -200,3 +200,4 @@ vc_add_test(effects Effects)
 vc_add_test(app_logic AppLogic)
 vc_add_test(mic Mic)
 vc_add_test(long_run LongRun long)
+vc_add_test(near_voice Near)

@@ -40,8 +40,8 @@ constexpr double kGateOpenSeconds = 0.005;
 constexpr double kGateCloseSeconds = 0.150;
 constexpr double kGateSegmentSeconds = 0.100;          // 雑音床の2秒間の最小値 = 100msごとの最小値20個
 constexpr double kGateFloorRiseDbPerSecond = 3.0;
-// ponytail: 雑音床の下限（-90dBFS）。デジタル無音［マイクのミュート等］で床が0になると、以後3dB/秒でしか上がらず
-// ゲートが長く開いたままになるため。改善案: 床の上昇を、下限付近だけ速くする。
+constexpr double kGateDigitalSilenceSeconds = 0.001; // 1ms連続の厳密なゼロをデジタル無音として扱う
+// 雑音床の下限（-90dBFS）。極小パワーでも開閉判定の基準を0にしない。
 constexpr double kGateFloorMinPower = 1.0e-9;
 constexpr double kHuge = 1.0e300;
 
@@ -89,6 +89,64 @@ void NoiseReducer::RnnoiseDeleter::operator() (DenoiseState* st) const noexcept
     rnnoise_destroy (st);
 }
 
+// ===== SECTION: NearGate =====
+
+void NoiseReducer::NearGate::prepare (double fs) noexcept
+{
+    hop = std::max (1, (int) std::lround (0.005 * fs));
+    attack = (float) ((1.0 - closed) / (0.004 * fs));
+    release = (float) ((1.0 - closed) / (0.080 * fs));
+    threshold = 0.0;
+    reset();
+}
+
+void NoiseReducer::NearGate::reset() noexcept
+{
+    count = consecutive = hold = 0;
+    sum = previous = 0.0;
+    gain = threshold > 0.0 ? closed : 1.0f;
+}
+
+void NoiseReducer::NearGate::setThreshold (float db) noexcept
+{
+    const float level = std::isfinite (db) && db > kNearThresholdDefaultDb
+                            ? dbToGain (std::min (db, kNearThresholdMaxDb)) : 0.0f;
+    // 平方和と比較するため、10ms窓のサンプル数を掛けておく。
+    threshold = (double) level * level * (2 * hop);
+    if (threshold <= 0.0)
+    {
+        count = consecutive = hold = 0;
+        sum = previous = 0.0;
+    }
+}
+
+float NoiseReducer::NearGate::process (float input) noexcept
+{
+    if (threshold > 0.0)
+    {
+        sum += (double) input * input;
+        if (++count == hop)
+        {
+            // 10ms RMSを5msごとに評価。4回連続で超えたら開く。単発のクリックが
+            // 窓をまたいでも開かず、持続音なら最大25msの判定と4msの立上りを既存遅延に収める。
+            const double energy = previous + sum;
+            previous = sum;
+            sum = 0.0;
+            count = 0;
+            consecutive = energy >= threshold ? std::min (4, consecutive + 1) : 0;
+            // 継続域（-4dB）ではホールドを延ばすが、弱い別人の声で開き続けないよう上限を設ける。
+            if (consecutive == 4) // 発話後の単発クリックでは延長しない
+                hold = 72; // 5msごとに2減らすと180ms、継続域では最大360ms
+            else if (hold > 0)
+                hold = std::max (0, hold - (energy >= threshold * 0.398107 ? 1 : 2));
+        }
+    }
+
+    gain = threshold <= 0.0 || hold > 0 ? std::min (1.0f, gain + attack)
+                                         : std::max (closed, gain - release);
+    return gain;
+}
+
 // ===== SECTION: VadGate =====
 
 void NoiseReducer::VadGate::prepare (double fs)
@@ -96,6 +154,7 @@ void NoiseReducer::VadGate::prepare (double fs)
     window = std::max (1, (int) std::lround (kGateRmsWindowSeconds * fs));
     squares.assign ((size_t) window, 0.0);
     segmentLength = std::max (1, (int) std::lround (kGateSegmentSeconds * fs));
+    silenceLength = std::max (1, (int) std::lround (kGateDigitalSilenceSeconds * fs));
     holdSamples = std::max (1, (int) std::lround (kGateHoldSeconds * fs));
     openStep = (float) (1.0 / (kGateOpenSeconds * fs));
     closeStep = (float) (1.0 / (kGateCloseSeconds * fs));
@@ -116,6 +175,8 @@ void NoiseReducer::VadGate::reset() noexcept
     windowFill = 0;
     segmentCount = 0;
     segmentIndex = 0;
+    zeroRun = 0;
+    resumeSamples = 0;
     holdCount = 0;
     floorValid = false;
     open = true;
@@ -135,6 +196,23 @@ float NoiseReducer::VadGate::process (float dry, float vad, float closedGain, bo
     if (++windowPos >= window)
         windowPos = 0;
 
+    // 無音サンプルは床の学習に入れない。連続無音からの復帰では、10msの窓に残るゼロも除外する。
+    // 単発のゼロ（波形の零交差等）は復帰待ちを発生させない。
+    if (dry == 0.0f)
+    {
+        if (zeroRun < silenceLength)
+            ++zeroRun;
+
+        if (zeroRun == silenceLength)
+            resumeSamples = window;
+    }
+    else
+    {
+        zeroRun = 0;
+        if (resumeSamples > 0)
+            --resumeSamples;
+    }
+
     if (windowFill < window)
     {
         ++windowFill;
@@ -143,33 +221,37 @@ float NoiseReducer::VadGate::process (float dry, float vad, float closedGain, bo
 
     const double power = std::max (sumSquares, 0.0) / (double) window;
 
-    // 雑音床 = 短時間パワーの2秒間の最小値（100msごとの最小値の最小）。下がるときは即座に、上がるときは3dB/秒まで。
-    segmentMin = std::min (segmentMin, power);
-
-    if (++segmentCount >= segmentLength)
+    // 雑音床 = 有効な短時間パワーの2秒間の最小値。無音中は履歴・床を保持する。
+    // 初回の床は非発話と判定された窓から学習し、ミュート解除直後の声を雑音床としない。
+    if (dry != 0.0f && resumeSamples == 0 && (floorValid || vad < kGateCloseVad))
     {
-        segmentMins[(size_t) segmentIndex] = segmentMin;
-        segmentIndex = (segmentIndex + 1) % kSegments;
-        segmentMin = kHuge;
-        segmentCount = 0;
-        minOfSegments = *std::min_element (segmentMins.begin(), segmentMins.end());
+        segmentMin = std::min (segmentMin, power);
 
-        // 加減算の丸めが積もらないよう、窓の合計を定期的に取り直す。
-        sumSquares = 0.0;
-        for (const double v : squares)
-            sumSquares += v;
-    }
+        if (++segmentCount >= segmentLength)
+        {
+            segmentMins[(size_t) segmentIndex] = segmentMin;
+            segmentIndex = (segmentIndex + 1) % kSegments;
+            segmentMin = kHuge;
+            segmentCount = 0;
+            minOfSegments = *std::min_element (segmentMins.begin(), segmentMins.end());
 
-    const double candidate = std::min (minOfSegments, segmentMin);
+            // 加減算の丸めが積もらないよう、窓の合計を定期的に取り直す。
+            sumSquares = 0.0;
+            for (const double v : squares)
+                sumSquares += v;
+        }
 
-    if (! floorValid)
-    {
-        floorPower = candidate;
-        floorValid = true;
-    }
-    else
-    {
-        floorPower = candidate < floorPower ? candidate : std::min (candidate, floorPower * floorRise);
+        const double candidate = std::min (minOfSegments, segmentMin);
+
+        if (! floorValid)
+        {
+            floorPower = candidate;
+            floorValid = true;
+        }
+        else
+        {
+            floorPower = candidate < floorPower ? candidate : std::min (candidate, floorPower * floorRise);
+        }
     }
 
     floorPower = std::max (floorPower, kGateFloorMinPower);
@@ -345,6 +427,7 @@ void NoiseReducer::prepare (double newSampleRate, int newMaxBlockSamples)
     closedGainSmoothed.reset (sampleRate, kMixRampSeconds);
     closedGainSmoothed.setCurrentAndTargetValue (1.0f);
     lookaheadSamples = std::min ((int) std::lround (kImpactLookaheadSeconds * sampleRate), delaySamples - 1);
+    nearGate.prepare (sampleRate);
     gate.prepare (sampleRate);
     impact.prepare (sampleRate);
 
@@ -352,7 +435,7 @@ void NoiseReducer::prepare (double newSampleRate, int newMaxBlockSamples)
     reset();
 }
 
-void NoiseReducer::setTarget (bool run, float background, float impactAmount) noexcept
+void NoiseReducer::setTarget (bool run, float background, float impactAmount, float nearThresholdDb) noexcept
 {
     runTarget = run && rnnoise != nullptr;
 
@@ -374,6 +457,7 @@ void NoiseReducer::setTarget (bool run, float background, float impactAmount) no
         closedGainSmoothed.setTargetValue (closedGain);
     }
 
+    nearGate.setThreshold (nearThresholdDb);
     impact.setTarget (impactAmount, resting);
 }
 
@@ -391,6 +475,7 @@ void NoiseReducer::clearPipeline() noexcept
     std::fill (dryLine.begin(), dryLine.end(), 0.0f);
     dryPos = 0;
     pipelineSamples = 0;
+    nearGate.reset();
     gate.reset();
     impact.reset();
     upInterp.reset();
@@ -400,6 +485,7 @@ void NoiseReducer::clearPipeline() noexcept
 
 void NoiseReducer::reset() noexcept
 {
+    firstBlock = true;
     clearPipeline();
     state = State::Resting;
     gain = 0.0;
@@ -496,6 +582,19 @@ bool NoiseReducer::process (float* buf, int n) noexcept
     jassert (n <= maxBlockSamples);
 
     // ----- 状態遷移（ブロックの先頭で、稼働要求に応じて確定させる） -----
+    if (n <= 0)
+        return true;
+
+    // 起動時と異常復旧時は直前の原音からフェードする必要がない。近接優先なら
+    // 未処理の原音を通さず、遅延線が埋まるまで無音にする。以降の切替は通常通り。
+    if (firstBlock && runTarget && nearGate.enabled())
+    {
+        clearPipeline();
+        gain = 1.0;
+        state = State::Active;
+    }
+    firstBlock = false;
+
     switch (state)
     {
         case State::Resting:
@@ -562,7 +661,8 @@ bool NoiseReducer::process (float* buf, int n) noexcept
 
         mixed *= gate.process (delayedDry, vadScratch[(size_t) i], closedGainSmoothed.getNextValue(), dryValid);
         mixed *= impact.process (tap, gate.open, tapValid);
-        wetScratch[(size_t) i] = mixed;
+        mixed *= nearGate.process (buf[i]);
+        wetScratch[(size_t) i] = dryValid ? mixed : 0.0f;
     }
 
     // ----- 出力（状態の切り替わりはサンプル単位。ブロック長に依存しない） -----

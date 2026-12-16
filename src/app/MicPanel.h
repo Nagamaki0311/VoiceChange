@@ -117,7 +117,7 @@ private:
 };
 
 // ===== SECTION: MicPanel（ウィンドウの内容） =====
-class MicPanel final : public juce::Component
+class MicPanel final : public juce::Component, private juce::Timer
 {
 public:
     MicPanel (AudioIO& audioIOIn, juce::PropertiesFile& settingsIn);
@@ -154,6 +154,7 @@ private:
     void pressPreset (EqPresetId id);
     void undoPreset();
 
+    void timerCallback() override;
     void refreshNrAppearance();
     void refreshEqAppearance();
     void refreshBandAppearance (int index);
@@ -172,8 +173,8 @@ private:
     juce::TooltipWindow tooltipWindow { this, 500 };
 
     ToggleSwitch nrSwitch, eqSwitch, deEssSwitch;
-    juce::Label backgroundLabel, impactLabel;
-    juce::Slider backgroundSlider, impactSlider;
+    juce::Label backgroundLabel, impactLabel, nearLabel;
+    juce::Slider backgroundSlider, impactSlider, nearSlider;
     juce::Label presetLabel, outputGainLabel, deEssHzLabel, deEssMaxDbLabel;
     std::array<juce::TextButton, 3> presetButtons; // 添字はEqPresetIdの値（0 = EQなし、1 = A2、2 = A3）。カスタムは選べない
     juce::TextButton undoButton;

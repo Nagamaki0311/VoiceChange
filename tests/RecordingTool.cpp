@@ -1647,6 +1647,7 @@ ProcessResult processAudio (const std::vector<float>& input, double fs, const Pr
     p.nrEnabled.store (s.nrEnabled);
     p.nrBackground.store (s.nrBackground);
     p.nrImpact.store (s.nrImpact);
+    p.nearThresholdDb.store (s.nearThresholdDb);
     p.eqEnabled.store (s.eqEnabled);
     p.eqOutputGainDb.store (s.eqOutputGainDb);
     p.deEssEnabled.store (s.deEssEnabled);
@@ -1841,12 +1842,12 @@ double rmsOf (const std::vector<float>& x, long a, long b)
 int runProcessWav (const juce::StringArray& args)
 {
     const auto parsed = parseArgs (args,
-                                   { "--bg", "--impact", "--eq", "--eq-gain", "--deess", "--deess-hz", "--deess-db", "--nr", "--settings", "--segments", "--trace", "--preset", "--gain", "--pitch", "--reverb",
+                                   { "--bg", "--impact", "--near-db", "--eq", "--eq-gain", "--deess", "--deess-hz", "--deess-db", "--nr", "--settings", "--segments", "--trace", "--preset", "--gain", "--pitch", "--reverb",
                                      "--semitones", "--formant", "--talkbox-carrier", "--talkbox-hz", "--talkbox-chord", "--talkbox-voicing-floor",
                                      "--talkbox-scale", "--talkbox-key", "--talkbox-spread", "--talkbox-detune", "--talkbox-octave-up", "--talkbox-bands", "--talkbox-high-hz",
                                      "--talkbox-air-db", "--talkbox-consonant", "--talkbox-seq", "--talkbox-bpm", "--talkbox-step", "--talkbox-advance", "--talkbox-glide", "--talkbox-range" },
                                    { "--float" });
-    const char* usage = "usage: VoiceChangeTests --process-wav <in.wav> <out.wav> [--bg 0.65] [--impact 0.15] [--nr on|off] [--eq on|off|a2|a3|sonar] [--eq-gain -12..12]\n"
+    const char* usage = "usage: VoiceChangeTests --process-wav <in.wav> <out.wav> [--bg 0.65] [--impact 0.15] [--near-db -60..-15 (-60 = off)] [--nr on|off] [--eq on|off|a2|a3|sonar] [--eq-gain -12..12]\n"
                         "                                     [--deess on|off] [--deess-hz 2000..9000] [--deess-db 0..12]   (de-esser after the EQ; default OFF, 3400 Hz, 6 dB)\n"
                         "                                     [--settings <VoiceChange.settings>] [--segments <file>] [--trace <csv>] [--float]\n"
                         "                                     [--preset normal|echo|helium|minion|giant|kerokero|robot|talkbox] [--gain -20..20] [--pitch -36..36] [--reverb 0..1]\n"
@@ -1905,6 +1906,7 @@ int runProcessWav (const juce::StringArray& args)
         settings.nrEnabled = saved.nrEnabled;
         settings.nrBackground = saved.nrBackground;
         settings.nrImpact = saved.nrImpact;
+        settings.nearThresholdDb = saved.nearThresholdDb;
         settings.eqEnabled = saved.eqEnabled;
         settings.eqBands = saved.eqBands;
         settings.eqOutputGainDb = saved.eqOutputGainDb;
@@ -2012,6 +2014,15 @@ int runProcessWav (const juce::StringArray& args)
         printError (juce::String (key) + " must be a number from " + juce::String (lo) + " to " + juce::String (hi) + ": " + parsed.options[key]);
         return false;
     };
+
+    {
+        double nearDb = settings.nearThresholdDb;
+
+        if (! readNumber ("--near-db", kNearThresholdDefaultDb, kNearThresholdMaxDb, nearDb))
+            return 2;
+
+        settings.nearThresholdDb = (float) std::round (nearDb);
+    }
 
     {
         double deEssHz = settings.deEssHz, deEssDb = settings.deEssMaxDb;
@@ -2306,7 +2317,9 @@ int runProcessWav (const juce::StringArray& args)
         << juce::String (in.sampleRate, 0) << " Hz" << (in.numChannels > 1 ? ", channel 1 of " + juce::String (in.numChannels) : juce::String()) << ")\n";
     out << "out: " << outFile.getFullPathName() << (floatOut ? " (32-bit float, for --compare)" : " (16-bit PCM)") << "\n";
     out << "settings: noise reduction " << (settings.nrEnabled ? "ON" : "OFF") << ", background " << juce::String (settings.nrBackground, 2) << ", impact "
-        << juce::String (settings.nrImpact, 2) << ", EQ " << (settings.eqEnabled ? "ON" : "OFF");
+        << juce::String (settings.nrImpact, 2) << ", near "
+        << (settings.nearThresholdDb > kNearThresholdDefaultDb ? juce::String (settings.nearThresholdDb, 0) + " dBFS" : juce::String ("OFF"))
+        << ", EQ " << (settings.eqEnabled ? "ON" : "OFF");
 
     if (settings.eqEnabled)
         out << " output gain " << juce::String (settings.eqOutputGainDb, 1) << "dB";

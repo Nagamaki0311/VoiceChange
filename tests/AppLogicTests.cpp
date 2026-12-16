@@ -391,11 +391,13 @@ private:
             vc::SavedSettings s;
             s.nrBackground = 2.0f;
             s.nrImpact = 5.0f;
+            s.nearThresholdDb = 0.0f;
             s.eqBands[0].hz = 5.0f;      s.eqBands[0].gainDb = 100.0f;  s.eqBands[0].q = 0.0f;
             s.eqBands[1].hz = 50000.0f;  s.eqBands[1].gainDb = -100.0f; s.eqBands[1].q = 100.0f;
             auto out = vc::sanitize (s);
             expectEquals (out.nrBackground, 1.0f);
             expectEquals (out.nrImpact, 1.0f);
+            expectEquals (out.nearThresholdDb, -15.0f);
             expectEquals (out.eqBands[0].hz, 20.0f);
             expectEquals (out.eqBands[0].gainDb, 18.0f);
             expectEquals (out.eqBands[0].q, 0.1f);
@@ -416,6 +418,7 @@ private:
             vc::SavedSettings s;
             s.nrBackground = nan;
             s.nrImpact = inf;
+            s.nearThresholdDb = inf;
             s.eqBands[2].hz = nan;
             s.eqBands[2].gainDb = inf;
             s.eqBands[2].q = -inf;
@@ -424,6 +427,7 @@ private:
             const auto out = vc::sanitize (s);
             expectEquals (out.nrBackground, vc::kNrBackgroundDefault);
             expectEquals (out.nrImpact, vc::kNrImpactDefault);
+            expectEquals (out.nearThresholdDb, vc::kNearThresholdDefaultDb);
             expectEquals (out.eqBands[2].hz, vc::kEqDefaults[2].hz);
             expectEquals (out.eqBands[2].gainDb, vc::kEqDefaults[2].gainDb);
             expectEquals (out.eqBands[2].q, vc::kEqDefaults[2].q);
@@ -523,6 +527,7 @@ private:
             expect (! s.nrEnabled);
             expectEquals (s.nrBackground, 0.65f);
             expectEquals (s.nrImpact, 0.15f);
+            expectEquals (s.nearThresholdDb, -60.0f);
             expect (! s.eqEnabled);
 
             for (size_t i = 0; i < vc::kEqDefaults.size(); ++i)
@@ -582,6 +587,7 @@ private:
             s.nrEnabled = true;
             s.nrBackground = 0.35f;
             s.nrImpact = 0.8f;
+            s.nearThresholdDb = -37.0f;
             s.eqEnabled = true;
             s.eqBands[0] = { false, vc::EqType::HighCut,   16000.0f, -3.5f, 0.55f };
             s.eqBands[1] = { true,  vc::EqType::LowCut,       80.0f,  2.0f, 1.25f };
@@ -596,6 +602,7 @@ private:
             expect (out.nrEnabled == s.nrEnabled);
             expectEquals (out.nrBackground, s.nrBackground);
             expectEquals (out.nrImpact, s.nrImpact);
+            expectEquals (out.nearThresholdDb, s.nearThresholdDb);
             expect (out.eqEnabled == s.eqEnabled);
 
             for (size_t i = 0; i < s.eqBands.size(); ++i)

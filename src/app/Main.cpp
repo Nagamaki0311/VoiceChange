@@ -376,7 +376,7 @@ class VoiceChangeApplication final : public juce::JUCEApplication,
 {
 public:
     const juce::String getApplicationName() override       { return "VoiceChange"; }
-    const juce::String getApplicationVersion() override    { return "0.1.0"; }
+    const juce::String getApplicationVersion() override    { return JUCE_APPLICATION_VERSION_STRING; }
     bool moreThanOneInstanceAllowed() override              { return false; } // D-009
 
     void initialise (const juce::String&) override
@@ -405,6 +405,7 @@ public:
         // マイク処理（ノイズ除去・EQ・ディエッサー）。全体ON/OFFの対象外（D-020）。
         params.nrEnabled.store (saved.nrEnabled, std::memory_order_relaxed);
         params.nrBackground.store (saved.nrBackground, std::memory_order_relaxed);
+        params.nearThresholdDb.store (saved.nearThresholdDb, std::memory_order_relaxed);
         params.nrImpact.store (saved.nrImpact, std::memory_order_relaxed);
         params.eqEnabled.store (saved.eqEnabled, std::memory_order_relaxed);
         params.eqOutputGainDb.store (saved.eqOutputGainDb, std::memory_order_relaxed);

@@ -147,6 +147,7 @@ struct ProcessSettings
     bool nrEnabled = true;
     float nrBackground = kNrBackgroundDefault;
     float nrImpact = kNrImpactDefault;
+    float nearThresholdDb = kNearThresholdDefaultDb;
     bool eqEnabled = false;
     std::array<EqBandSettings, kEqBands> eqBands = kEqDefaults;
     float eqOutputGainDb = kEqOutputGainDefaultDb;

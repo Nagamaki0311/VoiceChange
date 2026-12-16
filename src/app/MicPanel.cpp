@@ -19,6 +19,7 @@ using L = AppLookAndFeel;
 const char* const kNrSwitchTip = "エフェクト全体をOFFにしても、ノイズ除去はかかったままです。ONにすると声の遅れが約30 ms増えます";
 const char* const kEqSwitchTip = "エフェクト全体をOFFにしても、EQはかかったままです";
 const char* const kBackgroundTip = "空調やファンなど続く雑音を抑える強さ。50 %を超えると、話していない間の音も下げます。ダブルクリックで初期値（65 %）に戻します";
+const char* const kNearTip = "ノイズ除去をONにし、上の入力表示（dBFS）を見ながら、周囲の声より高く、自分の小声より低く設定します。入力は直近0.2秒の最大値です。ダブルクリックでOFF";
 const char* const kImpactTip = "キーボードやクリックなど短い音を抑える強さ。0 %では働きません。話し声と重なった音は残ります。ダブルクリックで初期値（15 %）に戻します";
 const char* const kTypeTip = "フィルターの種類。ローカットは低い音を削り（ハイパス）、ハイカットは高い音を削ります（ローパス）";
 const char* const kHzTip = "20〜20000 Hz。クリックして入力（1.2k のようにkも使えます）。ホイールと↑↓で1/12オクターブずつ";
@@ -507,7 +508,7 @@ MicPanel::MicPanel (AudioIO& audioIOIn, juce::PropertiesFile& settingsIn)
     setTitle (utf8 ("マイク処理"));
 
     // ----- ノイズ除去 -----
-    nrSwitch.setTexts (utf8 ("ノイズ除去"), utf8 ("背景の雑音を抑えています"), utf8 ("雑音を抑えていません"));
+    nrSwitch.setTexts (utf8 ("ノイズ除去"), utf8 ("入力待ち"), utf8 ("雑音を抑えていません"));
     nrSwitch.setTitle (utf8 ("ノイズ除去のON/OFF"));
     nrSwitch.setTooltip (utf8 (kNrSwitchTip));
     nrSwitch.setDescription (utf8 (kNrSwitchTip));
@@ -526,22 +527,29 @@ MicPanel::MicPanel (AudioIO& audioIOIn, juce::PropertiesFile& settingsIn)
 
     setupLabel (backgroundLabel, "背景ノイズ");
     setupLabel (impactLabel, "インパクト");
+    setupLabel (nearLabel, "近接優先");
 
     auto setupSlider = [this] (juce::Slider& s, const char* title, const char* tip, double initial, int focusOrder,
                                std::atomic<float>& target)
     {
         s.setSliderStyle (juce::Slider::LinearHorizontal);
         s.setTextBoxStyle (juce::Slider::TextBoxRight, true, 64, 32);
-        s.setRange (0.0, 100.0, 1.0);
+        const bool nearMode = &s == &nearSlider;
+        s.setRange (nearMode ? kNearThresholdDefaultDb : 0.0, nearMode ? kNearThresholdMaxDb : 100.0, 1.0);
         s.setDoubleClickReturnValue (true, initial);
         s.setSliderSnapsToMousePosition (false);
-        s.textFromValueFunction = [] (double v) { return juce::String ((int) std::lround (v)) + " %"; };
+        s.textFromValueFunction = [nearMode] (double v)
+        {
+            if (nearMode && v <= kNearThresholdDefaultDb)
+                return juce::String ("OFF");
+            return juce::String ((int) std::lround (v)) + (nearMode ? " dB" : " %");
+        };
         s.setWantsKeyboardFocus (true);
         s.setTitle (utf8 (title));
         s.setTooltip (utf8 (tip));
         s.setDescription (utf8 (tip));
         s.setExplicitFocusOrder (focusOrder);
-        s.setValue (std::round ((double) target.load (std::memory_order_relaxed) * 100.0), juce::dontSendNotification);
+        s.setValue (std::round ((double) target.load (std::memory_order_relaxed) * (nearMode ? 1.0 : 100.0)), juce::dontSendNotification);
         s.updateText();
         s.onValueChange = [this, &s, &target] { applySlider (s, target); };
         addAndMakeVisible (s);
@@ -550,17 +558,18 @@ MicPanel::MicPanel (AudioIO& audioIOIn, juce::PropertiesFile& settingsIn)
     auto& params = audioIO.engineParams();
     setupSlider (backgroundSlider, "背景ノイズの抑制量", kBackgroundTip, (double) kNrBackgroundDefault * 100.0, 2, params.nrBackground);
     setupSlider (impactSlider, "インパクトノイズの抑制量", kImpactTip, (double) kNrImpactDefault * 100.0, 3, params.nrImpact);
+    setupSlider (nearSlider, "近接優先のしきい値", kNearTip, kNearThresholdDefaultDb, 4, params.nearThresholdDb);
 
     // ----- EQ -----
     eqSwitch.setTexts (utf8 ("EQ"), utf8 ("音質を調整しています"), utf8 ("音質は変えていません"));
     eqSwitch.setTitle (utf8 ("EQのON/OFF"));
     eqSwitch.setTooltip (utf8 (kEqSwitchTip));
     eqSwitch.setDescription (utf8 (kEqSwitchTip));
-    eqSwitch.setExplicitFocusOrder (4);
+    eqSwitch.setExplicitFocusOrder (5);
     eqSwitch.onClick = [this] { setEqEnabled (eqSwitch.getToggleState()); };
     addAndMakeVisible (eqSwitch);
 
-    // ----- EQプリセット（EQなし / A2 / A3）と元に戻す。Tab順は5〜7、8 -----
+    // ----- EQプリセット（EQなし / A2 / A3）と元に戻す。Tab順は6〜8、9 -----
     setupLabel (presetLabel, "プリセット");
 
     for (int k = 0; k < (int) presetButtons.size(); ++k)
@@ -578,14 +587,14 @@ MicPanel::MicPanel (AudioIO& audioIOIn, juce::PropertiesFile& settingsIn)
         button.setTitle (utf8 ("EQプリセット ") + name);
         button.setTooltip (tip);
         button.setDescription (tip);
-        button.setExplicitFocusOrder (5 + k);
+        button.setExplicitFocusOrder (6 + k);
         button.onClick = [this, id] { pressPreset (id); };
         addAndMakeVisible (button);
     }
 
     undoButton.setButtonText (utf8 ("元に戻す"));
     undoButton.setTitle (utf8 ("EQプリセットの選択を元に戻す"));
-    undoButton.setExplicitFocusOrder (8);
+    undoButton.setExplicitFocusOrder (9);
     undoButton.onClick = [this] { undoPreset(); };
     addAndMakeVisible (undoButton);
 
@@ -593,12 +602,12 @@ MicPanel::MicPanel (AudioIO& audioIOIn, juce::PropertiesFile& settingsIn)
     graph.setDescription (utf8 ("グラフです。数値は各バンドの欄で確認できます"));
     addAndMakeVisible (graph);
 
-    // Tab順: バンド1（有効 → タイプ → 周波数 → ゲイン → Q）→ … → バンド5 → 出力ゲイン（9〜33、34）。
+    // Tab順: バンド1（有効 → タイプ → 周波数 → ゲイン → Q）→ … → バンド5 → 出力ゲイン（10〜34、35）。
     for (int i = 0; i < kEqBands; ++i)
     {
         auto& b = bands[(size_t) i];
         const juce::String bandName = utf8 ("バンド") + juce::String (i + 1) + " ";
-        const int order = 9 + i * 5;
+        const int order = 10 + i * 5;
 
         b.check.setTitle (bandName + utf8 ("有効"));
         b.check.setTooltip (utf8 ("このバンドを使う"));
@@ -660,16 +669,16 @@ MicPanel::MicPanel (AudioIO& audioIOIn, juce::PropertiesFile& settingsIn)
     outputGain->setTitle (utf8 ("EQの出力ゲイン"));
     outputGain->setTooltip (utf8 (kOutputGainTip));
     outputGain->setDescription (utf8 (kOutputGainTip));
-    outputGain->setExplicitFocusOrder (34);
+    outputGain->setExplicitFocusOrder (35);
     outputGain->onUserChange = [this] (float v) { outputGainChangedByUser (v); };
     addAndMakeVisible (*outputGain);
 
-    // ----- ディエッサー（EQの下。Tab順は35〜37） -----
+    // ----- ディエッサー（EQの下。Tab順は36〜38） -----
     deEssSwitch.setTexts (utf8 ("ディエッサー"), utf8 ("歯擦音（サ行）を抑えています"), utf8 ("歯擦音は抑えていません"));
     deEssSwitch.setTitle (utf8 ("ディエッサーのON/OFF"));
     deEssSwitch.setTooltip (utf8 (kDeEssSwitchTip));
     deEssSwitch.setDescription (utf8 (kDeEssSwitchTip));
-    deEssSwitch.setExplicitFocusOrder (35);
+    deEssSwitch.setExplicitFocusOrder (36);
     deEssSwitch.onClick = [this] { setDeEssEnabled (deEssSwitch.getToggleState()); };
     addAndMakeVisible (deEssSwitch);
 
@@ -689,8 +698,8 @@ MicPanel::MicPanel (AudioIO& audioIOIn, juce::PropertiesFile& settingsIn)
         addAndMakeVisible (*field);
     };
 
-    setupDeEssField (deEssHzField, EqField::DeEssHz, "ディエッサーの中心周波数", kDeEssHzTip, 36, [this] (float v) { deEssHzChangedByUser (v); });
-    setupDeEssField (deEssMaxDbField, EqField::DeEssMaxDb, "ディエッサーの強さ", kDeEssMaxDbTip, 37, [this] (float v) { deEssMaxDbChangedByUser (v); });
+    setupDeEssField (deEssHzField, EqField::DeEssHz, "ディエッサーの中心周波数", kDeEssHzTip, 37, [this] (float v) { deEssHzChangedByUser (v); });
+    setupDeEssField (deEssMaxDbField, EqField::DeEssMaxDb, "ディエッサーの強さ", kDeEssMaxDbTip, 38, [this] (float v) { deEssMaxDbChangedByUser (v); });
 
     refreshAll();
     setSize (460, 704); // resized()が全部品を使うため、最後に設定する
@@ -698,6 +707,7 @@ MicPanel::MicPanel (AudioIO& audioIOIn, juce::PropertiesFile& settingsIn)
 
 MicPanel::~MicPanel()
 {
+    stopTimer();
     tooltipWindow.setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
 }
@@ -720,6 +730,7 @@ void MicPanel::saveSettings()
     SavedSettings s;
     s.nrEnabled = p.nrEnabled.load (std::memory_order_relaxed);
     s.nrBackground = p.nrBackground.load (std::memory_order_relaxed);
+    s.nearThresholdDb = p.nearThresholdDb.load (std::memory_order_relaxed);
     s.nrImpact = p.nrImpact.load (std::memory_order_relaxed);
     const auto eq = p.loadEq();
     s.eqEnabled = eq.on;
@@ -770,7 +781,7 @@ void MicPanel::deEssMaxDbChangedByUser (float db)
 
 void MicPanel::applySlider (juce::Slider& slider, std::atomic<float>& target)
 {
-    target.store ((float) (slider.getValue() * 0.01), std::memory_order_relaxed);
+    target.store ((float) (slider.getValue() * (&slider == &nearSlider ? 1.0 : 0.01)), std::memory_order_relaxed);
     saveSettings();
     refreshNrAppearance();
 }
@@ -891,21 +902,39 @@ void MicPanel::refreshPresetAppearance()
     eqSwitch.setDescription (eqSwitch.getDisplayedSubText() + utf8 ("。") + utf8 (kEqSwitchTip));
 }
 
+// 近接優先の判定用レベルを表示する。保持値なので、ゲートの瞬間的な開閉状態は示さない。
+void MicPanel::timerCallback()
+{
+    if (! nrSwitch.getToggleState())
+        return;
+
+    auto status = utf8 ("入力待ち");
+    if (audioIO.isOpen() && ! audioIO.isReconnecting())
+    {
+        status = utf8 ("入力 ") + juce::String (juce::roundToInt (audioIO.getNearInputDb())) + utf8 (" dB / 近接 ");
+        status += nearSlider.getTextFromValue (nearSlider.getValue());
+    }
+
+    if (status != nrSwitch.getDisplayedSubText())
+        nrSwitch.setTexts (utf8 ("ノイズ除去"), status, utf8 ("雑音を抑えていません"));
+}
+
 void MicPanel::refreshNrAppearance()
 {
     const auto& p = audioIO.engineParams();
     const bool nrOn = p.nrEnabled.load (std::memory_order_relaxed);
 
     nrSwitch.setToggleState (nrOn, juce::dontSendNotification);
+    timerCallback();
 
     // スライダーの塗りと値の色は、全体バイパスではなくノイズ除去のON/OFFで決める（10.3節）。
-    for (auto* slider : { &backgroundSlider, &impactSlider })
+    for (auto* slider : { &backgroundSlider, &impactSlider, &nearSlider })
     {
-        const bool atZero = slider->getValue() < 0.5;
+        const bool atMinimum = slider->getValue() <= slider->getMinimum();
 
         slider->getProperties().set ("liveState", nrOn);
         slider->setColour (juce::Slider::textBoxTextColourId,
-                           juce::Colour (atZero ? L::textPrimary : (nrOn ? L::live : L::textSecondary)));
+                           juce::Colour (atMinimum ? L::textPrimary : (nrOn ? L::live : L::textSecondary)));
         slider->repaint();
     }
 }
@@ -996,8 +1025,14 @@ void MicPanel::updateShowingState()
 {
     const bool showing = isShowing();
 
+    if (! wasShowing && showing)
+    {
+        timerCallback();
+        startTimerHz (10);
+    }
     if (wasShowing && ! showing)
     {
+        stopTimer();
         // 非表示にしたとき: 編集中の入力を確定し、「元に戻す」は使えなくする。
         for (auto& b : bands)
         {
@@ -1034,19 +1069,21 @@ void MicPanel::focusInitial()
 void MicPanel::resized()
 {
     nrSwitch.setBounds (20, 12, 420, 40);
-    backgroundLabel.setBounds (20, 60, 84, 32);
-    backgroundSlider.setBounds (108, 60, 332, 32);
-    impactLabel.setBounds (20, 96, 84, 32);
-    impactSlider.setBounds (108, 96, 332, 32);
+    backgroundLabel.setBounds (20, 56, 84, 32);
+    backgroundSlider.setBounds (108, 56, 332, 32);
+    impactLabel.setBounds (20, 88, 84, 32);
+    impactSlider.setBounds (108, 88, 332, 32);
+    nearLabel.setBounds (20, 120, 84, 32);
+    nearSlider.setBounds (108, 120, 332, 32);
 
-    eqSwitch.setBounds (20, 152, 420, 40);
-    presetLabel.setBounds (20, 200, 84, 32);
+    eqSwitch.setBounds (20, 168, 420, 40);
+    presetLabel.setBounds (20, 212, 84, 32);
 
     for (size_t k = 0; k < presetButtons.size(); ++k)
-        presetButtons[k].setBounds (108 + 80 * (int) k, 200, 72, 32);
+        presetButtons[k].setBounds (108 + 80 * (int) k, 212, 72, 32);
 
-    undoButton.setBounds (360, 200, 80, 32);
-    graph.setBounds (20, 240, 420, 124);
+    undoButton.setBounds (360, 212, 80, 32);
+    graph.setBounds (20, 248, 420, 116);
 
     for (int i = 0; i < kEqBands; ++i)
     {
@@ -1075,7 +1112,7 @@ void MicPanel::paint (juce::Graphics& g)
     g.fillAll (juce::Colour (L::bgWindow));
 
     g.setColour (juce::Colour (L::lineDivider));
-    g.fillRect (20, 140, 420, 1);
+    g.fillRect (20, 160, 420, 1);
     g.fillRect (20, 555, 420, 1); // 5つのバンドと出力ゲインの行を分ける（6本目のバンドに見せない）
     g.fillRect (20, 600, 420, 1); // EQとディエッサーの区画を分ける
 
