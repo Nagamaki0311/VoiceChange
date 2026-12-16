@@ -40,8 +40,8 @@ constexpr double kGateOpenSeconds = 0.005;
 constexpr double kGateCloseSeconds = 0.150;
 constexpr double kGateSegmentSeconds = 0.100;          // 雑音床の2秒間の最小値 = 100msごとの最小値20個
 constexpr double kGateFloorRiseDbPerSecond = 3.0;
-// ponytail: 雑音床の下限（-90dBFS）。デジタル無音［マイクのミュート等］で床が0になると、以後3dB/秒でしか上がらず
-// ゲートが長く開いたままになるため。改善案: 床の上昇を、下限付近だけ速くする。
+constexpr double kGateDigitalSilenceSeconds = 0.001; // 1ms連続の厳密なゼロをデジタル無音として扱う
+// 雑音床の下限（-90dBFS）。極小パワーでも開閉判定の基準を0にしない。
 constexpr double kGateFloorMinPower = 1.0e-9;
 constexpr double kHuge = 1.0e300;
 
@@ -154,6 +154,7 @@ void NoiseReducer::VadGate::prepare (double fs)
     window = std::max (1, (int) std::lround (kGateRmsWindowSeconds * fs));
     squares.assign ((size_t) window, 0.0);
     segmentLength = std::max (1, (int) std::lround (kGateSegmentSeconds * fs));
+    silenceLength = std::max (1, (int) std::lround (kGateDigitalSilenceSeconds * fs));
     holdSamples = std::max (1, (int) std::lround (kGateHoldSeconds * fs));
     openStep = (float) (1.0 / (kGateOpenSeconds * fs));
     closeStep = (float) (1.0 / (kGateCloseSeconds * fs));
@@ -174,6 +175,8 @@ void NoiseReducer::VadGate::reset() noexcept
     windowFill = 0;
     segmentCount = 0;
     segmentIndex = 0;
+    zeroRun = 0;
+    resumeSamples = 0;
     holdCount = 0;
     floorValid = false;
     open = true;
@@ -193,6 +196,23 @@ float NoiseReducer::VadGate::process (float dry, float vad, float closedGain, bo
     if (++windowPos >= window)
         windowPos = 0;
 
+    // 無音サンプルは床の学習に入れない。連続無音からの復帰では、10msの窓に残るゼロも除外する。
+    // 単発のゼロ（波形の零交差等）は復帰待ちを発生させない。
+    if (dry == 0.0f)
+    {
+        if (zeroRun < silenceLength)
+            ++zeroRun;
+
+        if (zeroRun == silenceLength)
+            resumeSamples = window;
+    }
+    else
+    {
+        zeroRun = 0;
+        if (resumeSamples > 0)
+            --resumeSamples;
+    }
+
     if (windowFill < window)
     {
         ++windowFill;
@@ -201,33 +221,37 @@ float NoiseReducer::VadGate::process (float dry, float vad, float closedGain, bo
 
     const double power = std::max (sumSquares, 0.0) / (double) window;
 
-    // 雑音床 = 短時間パワーの2秒間の最小値（100msごとの最小値の最小）。下がるときは即座に、上がるときは3dB/秒まで。
-    segmentMin = std::min (segmentMin, power);
-
-    if (++segmentCount >= segmentLength)
+    // 雑音床 = 有効な短時間パワーの2秒間の最小値。無音中は履歴・床を保持する。
+    // 初回の床は非発話と判定された窓から学習し、ミュート解除直後の声を雑音床としない。
+    if (dry != 0.0f && resumeSamples == 0 && (floorValid || vad < kGateCloseVad))
     {
-        segmentMins[(size_t) segmentIndex] = segmentMin;
-        segmentIndex = (segmentIndex + 1) % kSegments;
-        segmentMin = kHuge;
-        segmentCount = 0;
-        minOfSegments = *std::min_element (segmentMins.begin(), segmentMins.end());
+        segmentMin = std::min (segmentMin, power);
 
-        // 加減算の丸めが積もらないよう、窓の合計を定期的に取り直す。
-        sumSquares = 0.0;
-        for (const double v : squares)
-            sumSquares += v;
-    }
+        if (++segmentCount >= segmentLength)
+        {
+            segmentMins[(size_t) segmentIndex] = segmentMin;
+            segmentIndex = (segmentIndex + 1) % kSegments;
+            segmentMin = kHuge;
+            segmentCount = 0;
+            minOfSegments = *std::min_element (segmentMins.begin(), segmentMins.end());
 
-    const double candidate = std::min (minOfSegments, segmentMin);
+            // 加減算の丸めが積もらないよう、窓の合計を定期的に取り直す。
+            sumSquares = 0.0;
+            for (const double v : squares)
+                sumSquares += v;
+        }
 
-    if (! floorValid)
-    {
-        floorPower = candidate;
-        floorValid = true;
-    }
-    else
-    {
-        floorPower = candidate < floorPower ? candidate : std::min (candidate, floorPower * floorRise);
+        const double candidate = std::min (minOfSegments, segmentMin);
+
+        if (! floorValid)
+        {
+            floorPower = candidate;
+            floorValid = true;
+        }
+        else
+        {
+            floorPower = candidate < floorPower ? candidate : std::min (candidate, floorPower * floorRise);
+        }
     }
 
     floorPower = std::max (floorPower, kGateFloorMinPower);

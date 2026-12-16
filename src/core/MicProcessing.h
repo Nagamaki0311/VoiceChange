@@ -167,7 +167,8 @@ private:
     // 開く: VAD >= 0.6、または原音の短時間パワー（10ms）が雑音床より12dB以上大きい。
     // 閉じる: VAD < 0.3 かつ 短時間パワーが雑音床+8dB未満、の状態が200ms（ホールド）続いたとき（当初の+6dBから調整。spec.md参照）。
     // ゲインは開くとき5ms・閉じるとき150msで動く（線形。閉じたときの下限は呼び出し側が毎サンプル渡すclosedGain）。
-    // 雑音床は短時間パワーの2秒間の最小値で、上昇は3dB/秒まで。すべてサンプル数基準（ブロック長に依存しない）。
+    // 雑音床は短時間パワーの2秒間の最小値で、上昇は3dB/秒まで。デジタル無音と復帰直後の窓は推定から除外する。
+    // すべてサンプル数基準（ブロック長に依存しない）。
     struct VadGate
     {
         void prepare (double fs);       // 確保はここだけ
@@ -192,6 +193,7 @@ private:
         float openStep = 1.0f, closeStep = 1.0f;
         int window = 1, windowPos = 0, windowFill = 0;
         int segmentLength = 1, segmentCount = 0, segmentIndex = 0;
+        int silenceLength = 1, zeroRun = 0, resumeSamples = 0;
         int holdSamples = 1, holdCount = 0;
         bool floorValid = false;
     };

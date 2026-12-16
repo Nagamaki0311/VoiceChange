@@ -1407,6 +1407,7 @@ public:
         runN3bSyllables();
         runGateOnset();
         runGateRmsConditions();
+        runGateMuteRecovery();
         runN4b();
         runN5a();
         runN5b();
@@ -1870,6 +1871,51 @@ private:
 
         logMessage ("N2 gate effect (background 100 % vs 50 % in the pauses) [dB]:" + line + " (limit -12)");
         expect (worst <= -12.0, "gate effect in the pauses only " + juce::String (worst, 2) + " dB (> -12 dB)");
+    }
+
+    // T-017: Sonarやミュートで生じるデジタル無音で雑音床を失わない。
+    void runGateMuteRecovery()
+    {
+        beginTest ("Gate mute recovery: stationary noise is gated within 0.5 s after digital silence, and speech opens the gate");
+
+        for (const double fs : { 44100.0, 48000.0 })
+            for (const bool learned : { false, true })
+                for (const int block : { 127, 480 })
+                {
+                    const int n = (int) (7.0 * fs);
+                    const int resume = (int) (5.0 * fs);
+                    const int onset = (int) (6.2 * fs);
+                    auto in = makeWhiteNoise (n, (float) (std::pow (10.0, -60.0 / 20.0) * std::sqrt (3.0)), 73);
+                    std::fill (in.begin() + (learned ? (int) (2.0 * fs) : 0), in.begin() + resume, 0.0f);
+                    vc::test::addEnvelopedVowel (in, onset, 150.0, fs, 0.3f, 10.0, 470.0, 3.0, 20.0);
+
+                    vc::NoiseReducer nr;
+                    nr.prepare (fs, block);
+                    const int d = nr.getDelaySamples();
+                    const int cuts[] = { resume + d + (int) (0.5 * fs), resume + d + (int) fs,
+                                         onset + d + (int) (0.05 * fs), onset + d + (int) (0.2 * fs) };
+                    int counts[4] = {};
+                    int next = 0;
+
+                    for (int pos = 0; pos < n;)
+                    {
+                        int len = std::min (block, n - pos);
+                        if (next < 4 && pos + len > cuts[next])
+                            len = cuts[next] - pos;
+                        nr.setTarget (true, 1.0f, 0.0f);
+                        nr.process (in.data() + pos, len);
+                        pos += len;
+                        if (next < 4 && pos == cuts[next])
+                            counts[next++] = nr.getGateClosedSampleCount();
+                    }
+
+                    const auto label = juce::String (fs, 0) + " Hz, block " + juce::String (block)
+                                       + (learned ? ", learned floor" : ", initial silence");
+                    expectEquals (next, 4, label);
+                    expect (counts[1] - counts[0] >= (int) (0.45 * fs), "gate failed to recover: " + label);
+                    expectEquals (counts[3] - counts[2], 0, "gate closed during speech: " + label);
+                    expectEquals (nr.getUnderflowCount(), 0, label);
+                }
     }
 
     // ----- N4b: 低い声・語尾 -----
